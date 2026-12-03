@@ -21,13 +21,23 @@ extern "C" {
 #include <hal_io.h>
 #include <hal_sleep.h>
 
+#include <hal_ext_irq.h>
+
 #include <hal_spi_m_sync.h>
+#include <hal_spi_m_sync.h>
+#include <hal_timer.h>
 
 extern struct spi_m_sync_descriptor SPI_0;
+extern struct spi_m_sync_descriptor SPI_1;
+extern struct timer_descriptor      TIMER_0;
 
 void SPI_0_PORT_init(void);
 void SPI_0_CLOCK_init(void);
 void SPI_0_init(void);
+
+void SPI_1_PORT_init(void);
+void SPI_1_CLOCK_init(void);
+void SPI_1_init(void);
 
 /**
  * \brief Perform system initialization, initialize pins and clocks for

@@ -44,21 +44,13 @@ static bool transfer_bytes(XPT2046_Touchscreen *touch, const uint8_t *tx,
 	return spi_m_sync_transfer(touch->spi, &transfer) == (int32_t)size;
 }
 
-static bool transfer_u8(XPT2046_Touchscreen *touch, uint8_t tx)
+static bool read_adc(XPT2046_Touchscreen *touch, uint8_t command, uint16_t *value)
 {
-	uint8_t rx = 0u;
-	return transfer_bytes(touch, &tx, &rx, 1u);
-}
-
-static bool transfer_u16(XPT2046_Touchscreen *touch, uint16_t tx, uint16_t *rx)
-{
-	uint8_t tx_bytes[2];
-	uint8_t rx_bytes[2] = {0u, 0u};
-	tx_bytes[0] = (uint8_t)(tx >> 8);
-	tx_bytes[1] = (uint8_t)tx;
-	if (!transfer_bytes(touch, tx_bytes, rx_bytes, 2u))
+	uint8_t tx_bytes[3] = {command, 0u, 0u};
+	uint8_t rx_bytes[3] = {0u, 0u, 0u};
+	if (!transfer_bytes(touch, tx_bytes, rx_bytes, sizeof(tx_bytes)))
 		return false;
-	*rx = (uint16_t)(((uint16_t)rx_bytes[0] << 8) | rx_bytes[1]);
+	*value = (uint16_t)((((uint16_t)rx_bytes[1] << 8) | rx_bytes[2]) >> 3);
 	return true;
 }
 
@@ -93,8 +85,9 @@ bool XPT2046_Touchscreen_Init(XPT2046_Touchscreen *touch,
 	gpio_set_pin_direction(cs_pin, GPIO_DIRECTION_OUT);
 
 	if (irq_pin != XPT2046_IRQ_NONE) {
-		gpio_set_pin_function(irq_pin, GPIO_PIN_FUNCTION_OFF);
-		gpio_set_pin_direction(irq_pin, GPIO_DIRECTION_IN);
+		/* Atmel Start already configures this pin as EIC input. Avoid
+		 * gpio_set_pin_direction(): on SAMD21 its WRCONFIG write can clear
+		 * PMUXEN and disconnect the pin from EIC. */
 		gpio_set_pin_pull_mode(irq_pin, GPIO_PULL_UP);
 	}
 	return true;
@@ -115,6 +108,8 @@ void XPT2046_Touchscreen_SetZThreshold(XPT2046_Touchscreen *touch, uint16_t thre
 bool XPT2046_Touchscreen_ReadPoint(XPT2046_Touchscreen *touch, XPT2046_Point *point)
 {
 	uint16_t samples[6];
+	uint16_t z1;
+	uint16_t z2;
 	uint16_t value;
 	int32_t pressure;
 	int16_t raw_x;
@@ -133,37 +128,28 @@ bool XPT2046_Touchscreen_ReadPoint(XPT2046_Touchscreen *touch, XPT2046_Point *po
 		return false;
 
 	gpio_set_pin_level(touch->cs_pin, false);
-	ok = transfer_u8(touch, XPT2046_Z1_COMMAND);
-	if (ok && transfer_u16(touch, XPT2046_Z2_COMMAND, &value))
-		pressure = (int32_t)(value >> 3) + 4095;
-	else
-		ok = false;
-	if (ok && transfer_u16(touch, XPT2046_X_COMMAND, &value))
-		pressure -= value >> 3;
-	else
-		ok = false;
+	ok = read_adc(touch, XPT2046_Z1_COMMAND, &z1);
+	if (ok)
+		ok = read_adc(touch, (uint8_t)XPT2046_Z2_COMMAND, &z2);
+	pressure = ok ? (int32_t)z1 + 4095 - z2 : 0;
 
 	if (ok && pressure >= touch->z_threshold) {
-		/* Discard the first X conversion, then take three X/Y samples. */
-		ok = transfer_u16(touch, XPT2046_X_COMMAND, &value);
-		for (i = 0u; ok && i < 4u; ++i) {
-			uint16_t command = (i & 1u) ? XPT2046_X_COMMAND : XPT2046_Y_COMMAND;
-			ok = transfer_u16(touch, command, &value);
+		/* Discard one conversion, then collect three X/Y pairs. */
+		ok = read_adc(touch, (uint8_t)XPT2046_X_COMMAND, &value);
+		for (i = 0u; ok && i < 3u; ++i) {
+			ok = read_adc(touch, (uint8_t)XPT2046_Y_COMMAND, &samples[i * 2u]);
 			if (ok)
-				samples[i] = (uint16_t)(value >> 3);
+				ok = read_adc(touch, (uint8_t)XPT2046_X_COMMAND, &samples[i * 2u + 1u]);
 		}
 	} else {
 		samples[0] = samples[1] = samples[2] = samples[3] = 0u;
+		samples[4] = samples[5] = 0u;
 	}
 
 	/* Power down the ADC and finish the transaction, even after a read error. */
-	if (ok && transfer_u16(touch, XPT2046_Y_POWERDOWN_COMMAND, &value))
-		samples[4] = (uint16_t)(value >> 3);
-	else if (ok)
-		ok = false;
-	if (ok && transfer_u16(touch, 0u, &value))
-		samples[5] = (uint16_t)(value >> 3);
-	else if (ok)
+	if (ok)
+		ok = read_adc(touch, (uint8_t)XPT2046_Y_POWERDOWN_COMMAND, &value);
+	else
 		ok = false;
 	gpio_set_pin_level(touch->cs_pin, true);
 	if (!ok)

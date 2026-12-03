@@ -54,3 +54,11 @@ void ILI9341_PlatformDelayMs(uint16_t milliseconds)
 {
 	delay_ms(milliseconds);
 }
+
+void TFT_Counter_prints(void) {
+	static uint16_t counter = 0u;
+	display_setCursor(10, 34);
+	display_printf("Counter: %04lu", (unsigned long)counter);
+	counter = (counter + 1u) % 10000u;
+	//delay_ms(1000u);
+}
